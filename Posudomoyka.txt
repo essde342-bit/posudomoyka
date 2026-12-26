@@ -1,6 +1,6 @@
 --!nocheck
 --[[
-posudomoykaDLC v11 // Luau executor script (PC + mobile)
+posudomoykaDLC v14 // Luau executor script (PC + mobile)
 - horizontal dark-glass menu (top tab bar, section columns), blur while open
 - skeleton ESP, 2D Box, Name, Distance, Directional arrows (Drawing API), R15 + R6
 - aimbot: random multipoints, hitbox selection with priority order, FOV, smoothing, prediction
@@ -129,6 +129,8 @@ local Config = {
         WallCheck = true,
         Sticky = true,
         Silent = false,
+        PingCompensation = true,  -- silent: lead moving targets by your ping (hitscan has no flight time)
+        SilentPreset = "Balanced",  -- "Safe" | "Balanced" | "Strong" (sets the match tuning below)
         SilentRemote = {
             Fire = true,          -- rewrite direction in the Gun.Remotes.Fire buffer
             Hit = true,           -- rewrite point/instance in the game's own Gun.Remotes.Hit calls after a redirected shot
@@ -197,8 +199,8 @@ local Config = {
         Distance = false,
         Indicators = false,
         IndicatorRadius = 120,
-        IndicatorUnit = "km",     -- label shown after the arrow distance
-        IndicatorScale = 0.01,    -- studs -> displayed number (0.01: 280 studs reads "2.8 km")
+        IndicatorUnit = "st",     -- label shown after the arrow distance (same unit as ESP)
+        IndicatorScale = 1,       -- multiplier for the shown number (1 = studs)
         Thickness = 1.5,
         MaxDistance = 3000,
         HealthBar = false,
@@ -215,7 +217,7 @@ local Config = {
         Enabled = false,
         OffsetX = 0,
         OffsetY = 40,   -- px below the screen center
-        Width = 150,
+        Width = 170,
         Range = 300,    -- px from the screen center for the nearest-enemy fallback
         Hue = 275,      -- HP bar hue (275 = purple, like the sample)
     },
@@ -459,6 +461,13 @@ end
 
 -- Localization: config values remain English internally; only UI strings change.
 local RussianText = {
+    ["Ping compensation (silent)"] = "Компенсация пинга (silent)",
+    ["Preset"] = "Пресет",
+    ["Safe"] = "Безопасный",
+    ["Balanced"] = "Сбалансированный",
+    ["Strong"] = "Сильный",
+    ["Safe: only exact matches. Strong: catches more shots, more risk of wrong ones."] = "Safe: только точные совпадения. Strong: ловит больше выстрелов, но и риск ложных.",
+    ["Advanced (leave on preset if unsure)"] = "Дополнительно (если не уверен, оставь пресет)",
     ["Tracers"] = "Трейсеры",
     ["Tracer origin"] = "Точка трейсеров",
     ["Center"] = "Центр",
@@ -988,8 +997,7 @@ function ensureSilentHook()
         end))
     end)
 
-    if ok then
-        sharedSilentHook.installed = true
+    if ok then        sharedSilentHook.installed = true
         sharedSilentHook.version = SILENT_HOOK_VERSION
         sharedSilentHook.stats = { fire = 0, hit = 0, synth = 0 }
         sharedSilentHook.active = { Config = Config, Live = SilentLive, Owner = SCRIPT_TOKEN }
@@ -997,7 +1005,8 @@ function ensureSilentHook()
     else
         SilentState.reason = tostring(err)
         warn("[posudomoykaDLC] Silent aim hook failed: " .. SilentState.reason)
-    end    return ok
+    end
+    return ok
 end
 end
 
@@ -1870,12 +1879,28 @@ do
     end)
     addLabel(sa, "Fires toward the target without turning your camera. Requires Enabled above and an executor with hook support.")
     silentStatus = addLabel(sa, "")
+    addDropdown(sa, "Preset", a, "SilentPreset", { "Safe", "Balanced", "Strong" }, function(v)
+        local p = ({
+            Safe     = { OriginRadius = 12, MaxAngleDeg = 12, MaxAgeMs = 100, HitWindow = 1.5 },
+            Balanced = { OriginRadius = 25, MaxAngleDeg = 32, MaxAgeMs = 150, HitWindow = 2.0 },
+            Strong   = { OriginRadius = 40, MaxAngleDeg = 50, MaxAgeMs = 250, HitWindow = 3.0 },
+        })[v]
+        if not p then return end
+        a.SilentTuning.OriginRadius = p.OriginRadius
+        a.SilentTuning.MaxAngleDeg = p.MaxAngleDeg
+        a.SilentTuning.MaxAgeMs = p.MaxAgeMs
+        a.SilentRemote.HitWindow = p.HitWindow
+        for _, refresh in ipairs(refreshers) do pcall(refresh) end
+    end)
+    addLabel(sa, "Safe: only exact matches. Strong: catches more shots, more risk of wrong ones.")
     addToggle(sa, "Redirect shots (Fire)", a.SilentRemote, "Fire")
     addToggle(sa, "Correct hit marker (Hit)", a.SilentRemote, "Hit")
     addDropdown(sa, "Hit marker target type", a.SilentRemote, "HitArg2", { "Part", "Model", "Keep" })
     addSlider(sa, "Hit marker window", a.SilentRemote, "HitWindow", 0.2, 5, 0.1, " s")
     addToggle(sa, "Fake hit marker if game sends none (test)", a.SilentRemote, "SynthHit")
     addSlider(sa, "Fake hit marker delay", a.SilentRemote, "SynthHitDelay", 0.05, 1, 0.05, " s")
+    addLabel(sa, "Advanced (leave on preset if unsure)")
+    addToggle(sa, "Ping compensation (silent)", a, "PingCompensation")
     addLabel(sa, "Matching tolerance: a real shot only counts as yours if it starts near your camera, points close enough to where you aimed, and happens soon after you aimed.")
     addSlider(sa, "Match: origin distance", a.SilentTuning, "OriginRadius", 2, 100, 1, " st")
     addSlider(sa, "Match: max angle", a.SilentTuning, "MaxAngleDeg", 2, 60, 1, "°")
@@ -1971,8 +1996,7 @@ do
 end
 
 do
-    local sp = Config.Speed
-    local s = addSection(tabMove.left, "Speed dash")
+    local sp = Config.Speed    local s = addSection(tabMove.left, "Speed dash")
     addToggle(s, "Enabled", sp, "Enabled")
     addKeybind(s, "Dash key (press)", sp, "Key")
     addSlider(s, "Speed", sp, "Velocity", 20, 400, 5, " st/s")
@@ -1997,6 +2021,7 @@ end
 local function configPath()
     return CONFIG_DIR .. "/" .. safeConfigName(ConfigNameState.Name) .. ".json"
 end
+
 local function encodeValue(v)
     if typeof(v) == "EnumItem" then return "__enum:" .. tostring(v.EnumType) .. "." .. v.Name end
     if type(v) == "table" then
@@ -2640,7 +2665,7 @@ do
         ind.PointD = base - dir * (ARROW_LEN * 0.55) - perp * ARROW_HALF
         ind.Transparency, ind.Visible = alpha, true
         if txt then
-            local label = string.format("%.1f %s", dist * e.IndicatorScale, tostring(e.IndicatorUnit))
+            local label = string.format("%d %s", math.floor(dist * e.IndicatorScale), tostring(e.IndicatorUnit))
             if txt.Text ~= label then txt.Text = label end
             txt.Position = base + Vector2.new(0, 14)
             txt.Transparency, txt.Visible = alpha, true
@@ -2679,7 +2704,8 @@ do
         -- fades slightly with distance, never disappears
         local alpha = math.clamp(1 - (dist / math.max(e.MaxDistance, 1)) * 0.55, 0.4, 1)
 
-        updateIndicator(c, cam:WorldToViewportPoint(rp), cam, dist, alpha)
+        local mid = cam:WorldToViewportPoint(rp)
+        updateIndicator(c, mid, cam, dist, alpha)
 
         local bx, by, bw, bh = screenBox(cam, char)
         if bx then
@@ -2696,6 +2722,8 @@ do
         c.shown = true
         bx, by, bw, bh = st.bx, st.by, st.bw, st.bh
         local cx = bx + bw * 0.5
+        -- line weight follows the on-screen size, so distant players are not swollen by a fixed-pixel stroke
+        local tk = math.clamp(math.min(e.Thickness, bh / 25, bw / 25), 1, e.Thickness)
 
         -- translucent fill sits behind the border and skeleton
         c.boxFill.Visible = e.Box and e.BoxFill
@@ -2708,12 +2736,12 @@ do
         c.boxOutline.Visible = e.Box and e.Outline
         if c.boxOutline.Visible then
             c.boxOutline.Position, c.boxOutline.Size = Vector2.new(bx, by), Vector2.new(bw, bh)
-            c.boxOutline.Thickness, c.boxOutline.Transparency = e.Thickness + 2, alpha
+            c.boxOutline.Thickness, c.boxOutline.Transparency = tk + 1, alpha
         end
         c.box.Visible = e.Box
         if e.Box then
             c.box.Position, c.box.Size = Vector2.new(bx, by), Vector2.new(bw, bh)
-            c.box.Color, c.box.Thickness, c.box.Transparency = color, e.Thickness, alpha
+            c.box.Color, c.box.Thickness, c.box.Transparency = color, tk, alpha
         end
 
         -- health bar (left of the box, green -> red)
@@ -2757,9 +2785,9 @@ do
                 local p1 = b and sp[b[1]]
                 local p2 = b and sp[b[2]]
                 if p1 and p2 then
-                    line.From, line.To, line.Color, line.Thickness, line.Transparency = p1, p2, color, e.Thickness, alpha
+                    line.From, line.To, line.Color, line.Thickness, line.Transparency = p1, p2, color, tk, alpha
                     line.Visible = true
-                    out.From, out.To, out.Thickness, out.Transparency = p1, p2, e.Thickness + 2, alpha
+                    out.From, out.To, out.Thickness, out.Transparency = p1, p2, tk + 1, alpha
                     out.Visible = e.Outline
                 else
                     line.Visible, out.Visible = false, false
@@ -2777,17 +2805,17 @@ do
             local top = cam:WorldToViewportPoint(head.Position + Vector3.yAxis * half)
             local bot = cam:WorldToViewportPoint(head.Position - Vector3.yAxis * half)
             local r = (top.Z > 0 and bot.Z > 0) and math.max(2, math.abs(top.Y - bot.Y) * 0.5) or math.max(2, bh * 0.08)
-            c.head.Position, c.head.Radius, c.head.Color, c.head.Thickness, c.head.Transparency = hc, r, color, e.Thickness, alpha
+            local ht = math.clamp(math.min(tk, r / 3), 1, tk)
+            c.head.Position, c.head.Radius, c.head.Color, c.head.Thickness, c.head.Transparency = hc, r, color, ht, alpha
             c.head.Visible = true
             c.headOutline.Position, c.headOutline.Radius = hc, r
-            c.headOutline.Thickness, c.headOutline.Transparency = e.Thickness + 2, alpha
+            c.headOutline.Thickness, c.headOutline.Transparency = ht + 1, alpha
             c.headOutline.Visible = e.Outline
         else
             c.head.Visible, c.headOutline.Visible = false, false
         end
 
         -- tracer: line from the chosen screen origin to the target root
-        local mid = cam:WorldToViewportPoint(rp)
         local showTracer = e.Tracers and mid.Z > 0
         c.tracer.Visible = showTracer
         c.tracerOutline.Visible = showTracer and e.Outline
@@ -2797,7 +2825,7 @@ do
             c.tracer.From, c.tracer.To = from, to
             c.tracer.Color, c.tracer.Thickness, c.tracer.Transparency = color, e.Thickness, alpha
             c.tracerOutline.From, c.tracerOutline.To = from, to
-            c.tracerOutline.Thickness, c.tracerOutline.Transparency = e.Thickness + 2, alpha
+            c.tracerOutline.Thickness, c.tracerOutline.Transparency = e.Thickness + 1, alpha
         end
 
         return true
@@ -2967,8 +2995,7 @@ local function sampleOffset(part, hbName, rigName, spread)
     end
     if not a.Multipoint then return Vector3.new(0, c * s.Y, 0) end
     return Vector3.new(
-        (math.random() * 2 - 1) * s.X * scale,
-        (c + (math.random() * 2 - 1) * h * scale) * s.Y,
+        (math.random() * 2 - 1) * s.X * scale,        (c + (math.random() * 2 - 1) * h * scale) * s.Y,
         (math.random() * 2 - 1) * s.Z * scale
     )
 end
@@ -2979,13 +3006,28 @@ local function partScreenDist(cam, part, mouse)
     return (Vector2.new(sp.X, sp.Y) - mouse).Magnitude
 end
 
+-- one-way latency estimate in seconds: ping read at most twice per second, clamped to 0..0.35 s
+function aimState.latency()
+    if not Config.Aim.PingCompensation then return 0 end
+    local now = os.clock()
+    if not aimState.pingT or now - aimState.pingT > 0.5 then
+        aimState.pingT = now
+        local ok, v = pcall(function()
+            return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+        end)
+        aimState.pingV = (ok and type(v) == "number") and v / 1000 or 0
+    end
+    return math.clamp(aimState.pingV or 0, 0, 0.35)
+end
+
 local function tryPart(player, part, hbName, rigName, cam, mouse, origin, now, rootPart)
     local a = Config.Aim
-    local reuse = a.Multipoint and aimState.player == player and aimState.part == part
-        and aimState.offset ~= nil and now < aimState.nextRoll
+    -- silent keeps one stable hitbox point per target, so the redirected shot does not jump with each roll
+    local reuse = (a.Multipoint or a.Silent) and aimState.player == player and aimState.part == part
+        and aimState.offset ~= nil and (a.Silent or now < aimState.nextRoll)
     -- One cached sample plus at most one alternate; the old 3-4 attempts
     -- could multiply wall-raycasts for every selected body part.
-    local attempts = a.Multipoint and 2 or 1
+    local attempts = (a.Multipoint and not a.Silent) and 2 or 1
     for i = 1, attempts do
         local offset, rolled
         local dist = (part.Position - origin).Magnitude
@@ -2994,14 +3036,19 @@ local function tryPart(player, part, hbName, rigName, cam, mouse, origin, now, r
         if reuse and i == 1 then offset, rolled = aimState.offset, false else offset, rolled = sampleOffset(part, hbName, rigName, spread), true end
         local world = part.CFrame:PointToWorldSpace(offset)
 
-        if a.Prediction and rootPart and a.PredictionAmount > 0 then
-            local rawVelocity = rootPart.AssemblyLinearVelocity or Vector3.zero            -- Vertical root velocity during jumps was lifting the predicted point above the head.
+        if a.Prediction and rootPart and (a.PredictionAmount > 0 or a.Silent) then
+            local rawVelocity = rootPart.AssemblyLinearVelocity or Vector3.zero
+            -- Vertical root velocity during jumps was lifting the predicted point above the head.
             local vel = Vector3.new(rawVelocity.X, 0, rawVelocity.Z)
             local lead
             if a.ProjectileSpeed > 0 then
                 -- two passes: the target keeps moving while the projectile is in flight
                 local t = (world - origin).Magnitude / a.ProjectileSpeed
                 lead = (world + vel * t - origin).Magnitude / a.ProjectileSpeed
+            elseif a.Silent then
+                -- hitscan silent: no flight time, so the lead is only the delay between the server
+                -- and your view of the target. The distance scaling below made far shots overshoot.
+                lead = aimState.latency()
             else
                 lead = a.PredictionAmount
                 if far then lead = lead * math.clamp(dist / a.FarRange, 1, 2.5) end
@@ -3409,21 +3456,24 @@ local function recoilStep(dt)
     cam.CFrame = cam.CFrame * CFrame.Angles(-math.rad(a.Recoil.Strength) * dt, 0, 0)
 end
 
--- Target HUD: name, HP bar and HP number of the aim target, or of the enemy nearest the screen center.
+-- Target HUD: a compact panel under the screen center with the target name, HP bar and HP number.
+-- Target search runs 10 times per second and is cached, so it costs almost nothing per frame.
 ;(function()
     local TH = Config.TargetHud
     local hud
+    local lastPick, pickPlr, pickHum = 0, nil, nil
 
     local function ensureHud()
         if hud then return hud end
         if not HAS_DRAWING then return nil end
         local h = {}
         local ok, err = pcall(function()
-            h.bg = newDrawing("Square", { Visible = false, Color = Color3.new(0, 0, 0), Filled = true, Transparency = 0.55, ZIndex = 1 })
-            h.barBack = newDrawing("Square", { Visible = false, Color = Color3.new(0, 0, 0), Filled = true, Transparency = 0.8, ZIndex = 2 })
+            h.bg = newDrawing("Square", { Visible = false, Color = Color3.fromRGB(12, 12, 16), Filled = true, Transparency = 0.45, ZIndex = 1 })
+            h.accent = newDrawing("Square", { Visible = false, Filled = true, Transparency = 1, ZIndex = 2 })
+            h.barBack = newDrawing("Square", { Visible = false, Color = Color3.fromRGB(30, 30, 38), Filled = true, Transparency = 1, ZIndex = 2 })
             h.barFill = newDrawing("Square", { Visible = false, Filled = true, Transparency = 1, ZIndex = 3 })
             h.name = newDrawing("Text", { Visible = false, Size = 14, Center = true, Outline = true, Color = Color3.new(1, 1, 1), Transparency = 1, ZIndex = 4 })
-            h.hp = newDrawing("Text", { Visible = false, Size = 13, Center = true, Outline = true, Color = Color3.new(1, 1, 1), Transparency = 1, ZIndex = 4 })
+            h.hp = newDrawing("Text", { Visible = false, Size = 12, Center = true, Outline = true, Color = Color3.new(0.9, 0.9, 0.95), Transparency = 1, ZIndex = 4 })
         end)
         if not ok then
             warn("[posudomoykaDLC] Target HUD unavailable: " .. tostring(err))
@@ -3459,13 +3509,24 @@ end
         return best, bestHum
     end
 
+    -- keeps the last pick for 0.1 s, or while it is still alive and in the game
+    local function pickNearest(cam)
+        local now = os.clock()
+        if now - lastPick < 0.1 and pickPlr and pickHum and pickHum.Parent and pickHum.Health > 0 then
+            return pickPlr, pickHum
+        end
+        lastPick = now
+        pickPlr, pickHum = nearestEnemy(cam)
+        return pickPlr, pickHum
+    end
+
     local function currentTarget(cam)
         local p = aimState.player
         if p and p.Character then
             local hum = p.Character:FindFirstChildOfClass("Humanoid")
             if hum and hum.Health > 0 then return p, hum end
         end
-        return nearestEnemy(cam)
+        return pickNearest(cam)
     end
 
     connect(RunService.RenderStepped, function()
@@ -3482,13 +3543,16 @@ end
         local x = vp.X * 0.5 + TH.OffsetX - W * 0.5
         local y = vp.Y * 0.5 + TH.OffsetY
         local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+        local tint = Color3.fromHSV(TH.Hue / 360, 0.6, 1)
 
-        h.bg.Position, h.bg.Size = Vector2.new(x - 6, y - 6), Vector2.new(W + 12, 56)
-        h.name.Position = Vector2.new(x + W * 0.5, y)
+        h.bg.Position, h.bg.Size = Vector2.new(x - 8, y - 6), Vector2.new(W + 16, 50)
+        h.accent.Position, h.accent.Size = Vector2.new(x - 8, y - 6), Vector2.new(W + 16, 2)
+        h.accent.Color = tint
+        h.name.Position = Vector2.new(x + W * 0.5, y + 2)
         if h.name.Text ~= plr.Name then h.name.Text = plr.Name end
-        h.barBack.Position, h.barBack.Size = Vector2.new(x, y + 18), Vector2.new(W, 8)
-        h.barFill.Position, h.barFill.Size = Vector2.new(x, y + 18), Vector2.new(W * ratio, 8)
-        h.barFill.Color = Color3.fromHSV(TH.Hue / 360, 0.6, 1)
+        h.barBack.Position, h.barBack.Size = Vector2.new(x, y + 20), Vector2.new(W, 6)
+        h.barFill.Position, h.barFill.Size = Vector2.new(x, y + 20), Vector2.new(W * ratio, 6)
+        h.barFill.Color = tint
         h.hp.Position = Vector2.new(x + W * 0.5, y + 30)
         local hpText = string.format("HP: %.1f", hum.Health)
         if h.hp.Text ~= hpText then h.hp.Text = hpText end
